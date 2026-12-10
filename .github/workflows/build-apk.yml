@@ -32,16 +32,16 @@ jobs:
           path: |
             mobile_apk/.buildozer
             ~/.buildozer
-          key: ${{ runner.os }}-buildozer-v3-${{ hashFiles('mobile_apk/buildozer.spec') }}
+          key: ${{ runner.os }}-buildozer-v5-${{ hashFiles('mobile_apk/buildozer.spec') }}
           restore-keys: |
-            ${{ runner.os }}-buildozer-v4-
+            ${{ runner.os }}-buildozer-v5-
 
       - name: Install Buildozer and Cython
         run: |
           python -m pip install --upgrade pip
           pip install buildozer cython==0.29.37
 
-      - name: Prepare Android SDK 34 and NDK 25b
+      - name: Prepare Android SDK 33 and NDK 25b
         run: |
           SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
           rm -rf "$SDK_DIR/tools"
@@ -53,8 +53,8 @@ jobs:
           yes | "$REAL_SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
           "$REAL_SDKMANAGER" --sdk_root="$SDK_DIR" \
             "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
+            "platforms;android-33" \
+            "build-tools;33.0.2" \
             "ndk;25.2.9519653"
           ln -sfn "$SDK_DIR/ndk/25.2.9519653" "$HOME/.buildozer/android/platform/android-ndk-r25b"
           if [ -d "$ANDROID_HOME/cmdline-tools/latest" ] && [ ! -e "$SDK_DIR/cmdline-tools/latest" ]; then
@@ -75,7 +75,10 @@ jobs:
 
       - name: Build Debug APK
         working-directory: mobile_apk
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
         run: |
+          export PATH="$JAVA_HOME/bin:$PATH"
           buildozer -v android debug
 
       - name: Upload APK Artifact
