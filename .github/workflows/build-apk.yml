@@ -34,7 +34,7 @@ jobs:
             ~/.buildozer
           key: ${{ runner.os }}-buildozer-v3-${{ hashFiles('mobile_apk/buildozer.spec') }}
           restore-keys: |
-            ${{ runner.os }}-buildozer-v3-
+            ${{ runner.os }}-buildozer-v4-
 
       - name: Install Buildozer and Cython
         run: |
