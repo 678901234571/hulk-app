@@ -32,9 +32,9 @@ jobs:
           path: |
             mobile_apk/.buildozer
             ~/.buildozer
-          key: ${{ runner.os }}-buildozer-v2-${{ hashFiles('mobile_apk/buildozer.spec') }}
+          key: ${{ runner.os }}-buildozer-v3-${{ hashFiles('mobile_apk/buildozer.spec') }}
           restore-keys: |
-            ${{ runner.os }}-buildozer-v2-
+            ${{ runner.os }}-buildozer-v3-
 
       - name: Install Buildozer and Cython
         run: |
@@ -44,13 +44,14 @@ jobs:
       - name: Prepare Android SDK 34 and NDK 25b
         run: |
           SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$SDK_DIR" "$HOME/.buildozer/android/platform"
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(command -v sdkmanager)
+          rm -rf "$SDK_DIR/tools"
+          mkdir -p "$SDK_DIR/tools/bin" "$HOME/.buildozer/android/platform"
+          REAL_SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$REAL_SDKMANAGER" ]; then
+            REAL_SDKMANAGER=$(command -v sdkmanager)
           fi
-          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_DIR" \
+          yes | "$REAL_SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+          "$REAL_SDKMANAGER" --sdk_root="$SDK_DIR" \
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
@@ -60,6 +61,17 @@ jobs:
             mkdir -p "$SDK_DIR/cmdline-tools"
             ln -sfn "$ANDROID_HOME/cmdline-tools/latest" "$SDK_DIR/cmdline-tools/latest"
           fi
+          printf '%s\n' \
+            '#!/usr/bin/env bash' \
+            'for arg in "$@"; do' \
+            '  if [ "$arg" = "--list" ]; then' \
+            "    \"$REAL_SDKMANAGER\" \"\$@\" | grep -vE 'rc[0-9]|alpha|beta'" \
+            '    exit ${PIPESTATUS[0]}' \
+            '  fi' \
+            'done' \
+            "exec \"$REAL_SDKMANAGER\" \"\$@\"" \
+            > "$SDK_DIR/tools/bin/sdkmanager"
+          chmod +x "$SDK_DIR/tools/bin/sdkmanager"
 
       - name: Build Debug APK
         working-directory: mobile_apk
