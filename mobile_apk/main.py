@@ -1,9 +1,11 @@
 import json
 import os
 import random
+import ssl
 import threading
+import urllib.error
+import urllib.request
 import certifi
-import requests
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -422,98 +424,112 @@ class HulkSenderApp(App):
         )
         self._set_running_ui(False)
 
+    def _http_json(self, method, url, token, ssl_ctx, payload=None):
+        """Send an HTTPS JSON request to Discord REST API using stdlib urllib."""
+        headers = {
+            "Authorization": token,
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36",
+        }
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=15, context=ssl_ctx) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+                return resp.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as err:
+            raw = err.read().decode("utf-8", errors="ignore")
+            try:
+                body = json.loads(raw) if raw else {}
+            except Exception:
+                body = {}
+            return err.code, body
+
     def _run_single_token(self, token, index, target_channels, message_text, c_min, c_max, msg_count):
-        session = requests.Session()
-        session.verify = certifi.where()
-        session.headers.update(
-            {
-                "Authorization": token,
-                "Content-Type": "application/json",
-                "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36",
-            }
-        )
+        ssl_ctx = ssl.create_default_context(cafile=certifi.where())
 
         try:
-            me_resp = session.get(f"{DISCORD_API_BASE}/users/@me", timeout=15)
-            if me_resp.status_code == 401:
-                self.append_log(f"[color=#ef4444][Login Error][/color] Token Index {index} is invalid.")
-                return
-            if me_resp.status_code != 200:
-                self.append_log(
-                    f"[color=#ef4444][Login Error][/color] Token Index {index} failed (HTTP {me_resp.status_code})."
+            status, user_data = self._http_json("GET", f"{DISCORD_API_BASE}/users/@me", token, ssl_ctx)
+        except Exception as e:
+            self.append_log(f"[color=#ef4444][Login Error][/color] Token Index {index} network error: {escape_markup(e)}")
+            return
+
+        if status == 401:
+            self.append_log(f"[color=#ef4444][Login Error][/color] Token Index {index} is invalid.")
+            return
+        if status != 200:
+            self.append_log(f"[color=#ef4444][Login Error][/color] Token Index {index} failed (HTTP {status}).")
+            return
+
+        username = escape_markup(user_data.get("username", f"Bot-{index}"))
+        self.append_log(
+            f"[color=#4ade80][{username}][/color] [color=#86efac]Logged in successfully.[/color] (Index: {index})"
+        )
+
+        sent = 0
+        channel_idx = 0
+        consecutive_failures = 0
+        limit_label = "unlimited" if msg_count == 0 else str(msg_count)
+
+        while not self.stop_event.is_set() and (msg_count == 0 or sent < msg_count):
+            cid = target_channels[channel_idx % len(target_channels)]
+            channel_idx += 1
+
+            try:
+                status, body = self._http_json(
+                    "POST",
+                    f"{DISCORD_API_BASE}/channels/{cid}/messages",
+                    token,
+                    ssl_ctx,
+                    payload={"content": message_text},
                 )
-                return
-
-            user_data = me_resp.json()
-            username = escape_markup(user_data.get("username", f"Bot-{index}"))
-            self.append_log(
-                f"[color=#4ade80][{username}][/color] [color=#86efac]Logged in successfully.[/color] (Index: {index})"
-            )
-
-            sent = 0
-            channel_idx = 0
-            consecutive_failures = 0
-            limit_label = "unlimited" if msg_count == 0 else str(msg_count)
-
-            while not self.stop_event.is_set() and (msg_count == 0 or sent < msg_count):
-                cid = target_channels[channel_idx % len(target_channels)]
-                channel_idx += 1
-
-                try:
-                    resp = session.post(
-                        f"{DISCORD_API_BASE}/channels/{cid}/messages",
-                        json={"content": message_text},
-                        timeout=15,
-                    )
-                    if resp.status_code in (200, 201):
-                        sent += 1
-                        consecutive_failures = 0
-                        self.append_log(
-                            f"[color=#22d3ee][{username}][/color] "
-                            f"[color=#4ade80]Sent ({sent}/{limit_label})[/color] "
-                            f"to [color=#facc15]{cid}[/color]: {escape_markup(message_text[:28])}"
-                        )
-                    elif resp.status_code == 429:
-                        consecutive_failures += 1
-                        retry_after = float(resp.json().get("retry_after", 5))
-                        self.append_log(
-                            f"[color=#facc15][{username}][/color] Rate limited in {cid}. Waiting {retry_after:.1f}s..."
-                        )
-                        if self.stop_event.wait(retry_after):
-                            break
-                        continue
-                    else:
-                        consecutive_failures += 1
-                        self.append_log(
-                            f"[color=#ef4444][{username}][/color] Send error in {cid}: HTTP {resp.status_code}"
-                        )
-                except requests.RequestException as e:
-                    consecutive_failures += 1
-                    self.append_log(
-                        f"[color=#ef4444][{username}][/color] Network error in {cid}: {escape_markup(e)}"
-                    )
-
-                if msg_count > 0 and sent >= msg_count:
-                    break
-
-                if consecutive_failures >= len(target_channels):
-                    self.append_log(
-                        f"[color=#facc15][{username}][/color] All target channels failed; pausing 30s..."
-                    )
+                if status in (200, 201):
+                    sent += 1
                     consecutive_failures = 0
-                    if self.stop_event.wait(30):
+                    self.append_log(
+                        f"[color=#22d3ee][{username}][/color] "
+                        f"[color=#4ade80]Sent ({sent}/{limit_label})[/color] "
+                        f"to [color=#facc15]{cid}[/color]: {escape_markup(message_text[:28])}"
+                    )
+                elif status == 429:
+                    consecutive_failures += 1
+                    retry_after = float(body.get("retry_after", 5))
+                    self.append_log(
+                        f"[color=#facc15][{username}][/color] Rate limited in {cid}. Waiting {retry_after:.1f}s..."
+                    )
+                    if self.stop_event.wait(retry_after):
                         break
                     continue
+                else:
+                    consecutive_failures += 1
+                    self.append_log(
+                        f"[color=#ef4444][{username}][/color] Send error in {cid}: HTTP {status}"
+                    )
+            except Exception as e:
+                consecutive_failures += 1
+                self.append_log(
+                    f"[color=#ef4444][{username}][/color] Network error in {cid}: {escape_markup(e)}"
+                )
 
-                delay = c_min if c_min == c_max else random.uniform(c_min, c_max)
-                if delay > 0 and self.stop_event.wait(delay):
+            if msg_count > 0 and sent >= msg_count:
+                break
+
+            if consecutive_failures >= len(target_channels):
+                self.append_log(
+                    f"[color=#facc15][{username}][/color] All target channels failed; pausing 30s..."
+                )
+                consecutive_failures = 0
+                if self.stop_event.wait(30):
                     break
+                continue
 
-            self.append_log(
-                f"[b][color=#4ade80][{username}] Finished sending {sent} message(s).[/color][/b]"
-            )
-        finally:
-            session.close()
+            delay = c_min if c_min == c_max else random.uniform(c_min, c_max)
+            if delay > 0 and self.stop_event.wait(delay):
+                break
+
+        self.append_log(
+            f"[b][color=#4ade80][{username}] Finished sending {sent} message(s).[/color][/b]"
+        )
 
 
 if __name__ == "__main__":
