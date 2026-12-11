@@ -13,90 +13,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
-          python-version: "3.11"
+          distribution: temurin
+          java-version: "17"
 
-      - name: Install Buildozer system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            git zip unzip openjdk-17-jdk autoconf libtool pkg-config \
-            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 \
-            cmake libffi-dev libssl-dev automake lld
-
-      - name: Cache Buildozer directory
-        uses: actions/cache@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          path: |
-            mobile_apk/.buildozer
-            ~/.buildozer
-          key: ${{ runner.os }}-buildozer-v7-${{ hashFiles('mobile_apk/buildozer.spec') }}
-          restore-keys: |
-            ${{ runner.os }}-buildozer-v7-
-            ${{ runner.os }}-buildozer-v6-
-
-      - name: Install Buildozer and Cython
-        run: |
-          python -m pip install --upgrade pip
-          pip install buildozer cython==0.29.37
-
-      - name: Prepare Android SDK 34 and NDK 25b
-        run: |
-          SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
-          rm -rf "$SDK_DIR/tools"
-          mkdir -p "$SDK_DIR/tools/bin" "$HOME/.buildozer/android/platform"
-          REAL_SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$REAL_SDKMANAGER" ]; then
-            REAL_SDKMANAGER=$(command -v sdkmanager)
-          fi
-          yes | "$REAL_SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
-          "$REAL_SDKMANAGER" --sdk_root="$SDK_DIR" \
-            "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "ndk;25.2.9519653"
-          ln -sfn "$SDK_DIR/ndk/25.2.9519653" "$HOME/.buildozer/android/platform/android-ndk-r25b"
-          if [ -d "$ANDROID_HOME/cmdline-tools/latest" ] && [ ! -e "$SDK_DIR/cmdline-tools/latest" ]; then
-            mkdir -p "$SDK_DIR/cmdline-tools"
-            ln -sfn "$ANDROID_HOME/cmdline-tools/latest" "$SDK_DIR/cmdline-tools/latest"
-          fi
-          printf '%s\n' \
-            '#!/usr/bin/env bash' \
-            'for arg in "$@"; do' \
-            '  if [ "$arg" = "--list" ]; then' \
-            "    \"$REAL_SDKMANAGER\" \"\$@\" | grep -vE 'rc[0-9]|alpha|beta'" \
-            '    exit ${PIPESTATUS[0]}' \
-            '  fi' \
-            'done' \
-            "exec \"$REAL_SDKMANAGER\" \"\$@\"" \
-            > "$SDK_DIR/tools/bin/sdkmanager"
-          chmod +x "$SDK_DIR/tools/bin/sdkmanager"
-
-      - name: Patch p4a targetSdkVersion to 33 for Android 14+ SDL2 compatibility
-        run: |
-          P4A_DIR="mobile_apk/.buildozer/android/platform/python-for-android"
-          if [ ! -d "$P4A_DIR/.git" ]; then
-            mkdir -p "mobile_apk/.buildozer/android/platform"
-            git clone -b release-2024.01.21 --single-branch https://github.com/kivy/python-for-android.git "$P4A_DIR"
-          fi
-          sed -i 's/targetSdkVersion {{ android_api }}/targetSdkVersion 33/g' \
-            "$P4A_DIR/pythonforandroid/bootstraps/common/build/templates/build.tmpl.gradle"
-          sed -i 's/android:targetSdkVersion="{{ android_api }}"/android:targetSdkVersion="33"/g' \
-            "$P4A_DIR/pythonforandroid/bootstraps/sdl2/build/templates/AndroidManifest.tmpl.xml"
-          rm -rf mobile_apk/.buildozer/android/platform/build-arm64-v8a/dists
+          gradle-version: "8.7"
 
       - name: Build Debug APK
         working-directory: mobile_apk
-        env:
-          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
         run: |
-          export PATH="$JAVA_HOME/bin:$PATH"
-          buildozer -v android debug
+          gradle assembleDebug --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: hulk-sender-apk
-          path: mobile_apk/bin/*.apk
+          path: mobile_apk/app/build/outputs/apk/debug/*.apk
