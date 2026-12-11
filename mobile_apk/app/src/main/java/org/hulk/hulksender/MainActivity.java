@@ -1,11 +1,19 @@
 package org.hulk.hulksender;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.AnimatorSet;
+import android.animation.ArgbEvaluator;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.SharedPreferences;
-import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -14,8 +22,13 @@ import android.text.style.StyleSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewOutlineProvider;
+import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -42,6 +55,7 @@ public class MainActivity extends Activity {
     private static final String PREFS_NAME = "hulk_sender_prefs";
 
     private static final int BG_DARK = 0xFF0B0F14;
+    private static final int BG_CARD = 0xFF111822;
     private static final int BG_INPUT = 0xFF161E29;
     private static final int BG_LOG = 0xFF0F151D;
     private static final int BORDER_SUBTLE = 0xFF283548;
@@ -69,6 +83,11 @@ public class MainActivity extends Activity {
     private TextView logView;
     private ScrollView logScroll;
 
+    private LinearLayout mainContent;
+    private LinearLayout splashOverlay;
+    private final List<Animator> splashAnimators = new ArrayList<>();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
     private final SpannableStringBuilder logBuffer = new SpannableStringBuilder();
     private final AtomicBoolean stopRequested = new AtomicBoolean(false);
     private final Object stopLock = new Object();
@@ -78,32 +97,78 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        FrameLayout frameRoot = new FrameLayout(this);
+        frameRoot.setBackgroundColor(BG_DARK);
+
+        mainContent = buildMainContent();
+        mainContent.setAlpha(0f);
+        frameRoot.addView(mainContent, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        splashOverlay = buildSplashOverlay();
+        frameRoot.addView(splashOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        setContentView(frameRoot);
+        loadSavedState();
+        appendColored("Ready. Fill in the fields above and tap START.\n", C_MUTED, false);
+        startSplashAnimation();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        uiHandler.removeCallbacksAndMessages(null);
+        stopSplashAnimators();
+    }
+
+    private LinearLayout buildMainContent() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_DARK);
         root.setPadding(dp(14), dp(14), dp(14), dp(12));
 
-        // --- HULK Header ---
+        // --- Header with Logo + HULK Title ---
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER);
+        headerRow.setPadding(0, 0, 0, dp(4));
+
+        ImageView miniLogo = createRoundedLogoView(dp(38), dp(10));
+        LinearLayout.LayoutParams miniLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        miniLp.rightMargin = dp(10);
+        headerRow.addView(miniLogo, miniLp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView hulkBanner = new TextView(this);
         hulkBanner.setText("H U L K");
         hulkBanner.setTextColor(C_GREEN);
-        hulkBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 34);
+        hulkBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
         hulkBanner.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        hulkBanner.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.addView(hulkBanner);
+        titleCol.addView(hulkBanner);
 
         TextView subtitleView = new TextView(this);
-        subtitleView.setGravity(Gravity.CENTER_HORIZONTAL);
-        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         subtitleView.setTypeface(Typeface.DEFAULT_BOLD);
         subtitleView.setText(buildRainbowSubtitle());
-        subtitleView.setPadding(0, dp(2), 0, dp(8));
-        root.addView(subtitleView);
+        titleCol.addView(subtitleView);
+
+        headerRow.addView(titleCol);
+        root.addView(headerRow);
 
         View divider = new View(this);
-        divider.setBackgroundColor(C_CYAN);
+        GradientDrawable divGrad = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{C_GREEN, C_CYAN, C_GOLD, C_PINK});
+        divider.setBackground(divGrad);
         LinearLayout.LayoutParams divParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(2));
+        divParams.topMargin = dp(4);
         divParams.bottomMargin = dp(8);
         root.addView(divider, divParams);
 
@@ -161,15 +226,24 @@ public class MainActivity extends Activity {
         btnRow.setLayoutParams(btnRowParams);
 
         startBtn = makeButton("START", 0xFF22C55E, 0xFF052E16, 1.0f);
-        startBtn.setOnClickListener(v -> onStartClicked());
+        startBtn.setOnClickListener(v -> {
+            animateButtonTap(v);
+            onStartClicked();
+        });
 
         stopBtn = makeButton("STOP", C_RED, C_WHITE, 1.0f);
         stopBtn.setEnabled(false);
         stopBtn.setAlpha(0.5f);
-        stopBtn.setOnClickListener(v -> onStopClicked());
+        stopBtn.setOnClickListener(v -> {
+            animateButtonTap(v);
+            onStopClicked();
+        });
 
         Button clearBtn = makeButton("CLEAR", 0xFF334155, C_WHITE, 0.7f);
-        clearBtn.setOnClickListener(v -> clearLogs());
+        clearBtn.setOnClickListener(v -> {
+            animateButtonTap(v);
+            clearLogs();
+        });
 
         addWithMargin(btnRow, startBtn, dp(4));
         addWithMargin(btnRow, stopBtn, dp(4));
@@ -191,9 +265,261 @@ public class MainActivity extends Activity {
         logScroll.addView(logView);
         root.addView(logScroll);
 
-        setContentView(root);
-        loadSavedState();
-        appendColored("Ready. Fill in the fields above and tap START.\n", C_MUTED, false);
+        return root;
+    }
+
+    private LinearLayout buildSplashOverlay() {
+        LinearLayout overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setGravity(Gravity.CENTER);
+        overlay.setBackgroundColor(BG_DARK);
+        overlay.setPadding(dp(28), dp(28), dp(28), dp(28));
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+
+        // Glowing logo container
+        FrameLayout logoFrame = new FrameLayout(this);
+        logoFrame.setTag("logoFrame");
+        logoFrame.setBackground(makeRoundedBg(BG_CARD, C_GREEN, dp(28)));
+        logoFrame.setPadding(dp(6), dp(6), dp(6), dp(6));
+        LinearLayout.LayoutParams logoFrameLp = new LinearLayout.LayoutParams(dp(138), dp(138));
+        logoFrameLp.bottomMargin = dp(20);
+        overlay.addView(logoFrame, logoFrameLp);
+
+        ImageView splashLogo = createRoundedLogoView(dp(126), dp(22));
+        logoFrame.addView(splashLogo, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Big green HULK title
+        TextView splashTitle = new TextView(this);
+        splashTitle.setTag("splashTitle");
+        splashTitle.setText("H U L K");
+        splashTitle.setTextColor(C_GREEN);
+        splashTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 42);
+        splashTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        splashTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        titleLp.bottomMargin = dp(10);
+        overlay.addView(splashTitle, titleLp);
+
+        // DEV BY HULK animated pill badge
+        TextView devBadge = new TextView(this);
+        devBadge.setTag("devBadge");
+        devBadge.setText(buildDevByHulkText());
+        devBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        devBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        devBadge.setGravity(Gravity.CENTER);
+        devBadge.setPadding(dp(20), dp(10), dp(20), dp(10));
+        devBadge.setBackground(makeRoundedBg(BG_CARD, C_CYAN, dp(24)));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        badgeLp.bottomMargin = dp(28);
+        overlay.addView(devBadge, badgeLp);
+
+        // Animated progress bar track
+        int trackWidth = dp(230);
+        FrameLayout track = new FrameLayout(this);
+        track.setTag("progressTrack");
+        track.setBackground(makeRoundedBg(BG_INPUT, BORDER_SUBTLE, dp(6)));
+        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(trackWidth, dp(10));
+        trackLp.bottomMargin = dp(10);
+        overlay.addView(track, trackLp);
+
+        View progressFill = new View(this);
+        progressFill.setTag("progressFill");
+        GradientDrawable fillGrad = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{C_GREEN, C_CYAN, C_GOLD, C_PINK});
+        fillGrad.setCornerRadius(dp(6));
+        progressFill.setBackground(fillGrad);
+        track.addView(progressFill, new FrameLayout.LayoutParams(1, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        TextView statusText = new TextView(this);
+        statusText.setTag("splashStatus");
+        statusText.setText("Loading HULK Engine...");
+        statusText.setTextColor(C_MUTED);
+        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        statusText.setTypeface(Typeface.MONOSPACE);
+        overlay.addView(statusText);
+
+        return overlay;
+    }
+
+    private ImageView createRoundedLogoView(int sizePx, int radiusPx) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(R.drawable.hulk_logo);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        iv.setClipToOutline(true);
+        iv.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+            }
+        });
+        return iv;
+    }
+
+    private CharSequence buildDevByHulkText() {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        String[] parts = {"★  ", "DEV ", "BY ", "HULK", "  ★"};
+        int[] cols = {C_GOLD, C_CYAN, C_PINK, C_GREEN, C_GOLD};
+        for (int i = 0; i < parts.length; i++) {
+            int start = sb.length();
+            sb.append(parts[i]);
+            sb.setSpan(new ForegroundColorSpan(cols[i]), start, sb.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+
+    private void startSplashAnimation() {
+        View logoFrame = splashOverlay.findViewWithTag("logoFrame");
+        View splashTitle = splashOverlay.findViewWithTag("splashTitle");
+        View devBadge = splashOverlay.findViewWithTag("devBadge");
+        View progressFill = splashOverlay.findViewWithTag("progressFill");
+        TextView splashStatus = splashOverlay.findViewWithTag("splashStatus");
+
+        logoFrame.setAlpha(0f);
+        logoFrame.setScaleX(0.45f);
+        logoFrame.setScaleY(0.45f);
+        splashTitle.setAlpha(0f);
+        splashTitle.setTranslationY(dp(24));
+        devBadge.setAlpha(0f);
+        devBadge.setTranslationY(dp(20));
+
+        AnimatorSet logoEnter = new AnimatorSet();
+        logoEnter.playTogether(
+                ObjectAnimator.ofFloat(logoFrame, "alpha", 0f, 1f),
+                ObjectAnimator.ofFloat(logoFrame, "scaleX", 0.45f, 1f),
+                ObjectAnimator.ofFloat(logoFrame, "scaleY", 0.45f, 1f)
+        );
+        logoEnter.setDuration(650);
+        logoEnter.setInterpolator(new OvershootInterpolator(1.5f));
+        logoEnter.start();
+        splashAnimators.add(logoEnter);
+
+        // Subtle continuous pulse on the logo
+        ObjectAnimator pulseX = ObjectAnimator.ofFloat(logoFrame, "scaleX", 1f, 1.06f);
+        pulseX.setDuration(700);
+        pulseX.setStartDelay(650);
+        pulseX.setRepeatCount(ValueAnimator.INFINITE);
+        pulseX.setRepeatMode(ValueAnimator.REVERSE);
+        ObjectAnimator pulseY = ObjectAnimator.ofFloat(logoFrame, "scaleY", 1f, 1.06f);
+        pulseY.setDuration(700);
+        pulseY.setStartDelay(650);
+        pulseY.setRepeatCount(ValueAnimator.INFINITE);
+        pulseY.setRepeatMode(ValueAnimator.REVERSE);
+        pulseX.start();
+        pulseY.start();
+        splashAnimators.add(pulseX);
+        splashAnimators.add(pulseY);
+
+        // Title entrance
+        AnimatorSet titleEnter = new AnimatorSet();
+        titleEnter.playTogether(
+                ObjectAnimator.ofFloat(splashTitle, "alpha", 0f, 1f),
+                ObjectAnimator.ofFloat(splashTitle, "translationY", dp(24), 0f)
+        );
+        titleEnter.setStartDelay(180);
+        titleEnter.setDuration(500);
+        titleEnter.setInterpolator(new AccelerateDecelerateInterpolator());
+        titleEnter.start();
+        splashAnimators.add(titleEnter);
+
+        // DEV BY HULK badge entrance + border color shimmer
+        AnimatorSet badgeEnter = new AnimatorSet();
+        badgeEnter.playTogether(
+                ObjectAnimator.ofFloat(devBadge, "alpha", 0f, 1f),
+                ObjectAnimator.ofFloat(devBadge, "translationY", dp(20), 0f)
+        );
+        badgeEnter.setStartDelay(320);
+        badgeEnter.setDuration(500);
+        badgeEnter.setInterpolator(new OvershootInterpolator(1.2f));
+        badgeEnter.start();
+        splashAnimators.add(badgeEnter);
+
+        ValueAnimator borderCycle = ValueAnimator.ofObject(
+                new ArgbEvaluator(), C_GREEN, C_CYAN, C_GOLD, C_PINK, C_GREEN);
+        borderCycle.setDuration(1800);
+        borderCycle.setRepeatCount(ValueAnimator.INFINITE);
+        borderCycle.addUpdateListener(anim -> {
+            int col = (int) anim.getAnimatedValue();
+            if (devBadge.getBackground() instanceof GradientDrawable) {
+                ((GradientDrawable) devBadge.getBackground()).setStroke(dp(1), col);
+            }
+            if (logoFrame.getBackground() instanceof GradientDrawable) {
+                ((GradientDrawable) logoFrame.getBackground()).setStroke(dp(2), col);
+            }
+        });
+        borderCycle.start();
+        splashAnimators.add(borderCycle);
+
+        // Progress bar fill animation
+        int fullTrackPx = dp(230);
+        ValueAnimator barAnim = ValueAnimator.ofInt(dp(12), fullTrackPx);
+        barAnim.setStartDelay(250);
+        barAnim.setDuration(1650);
+        barAnim.setInterpolator(new AccelerateDecelerateInterpolator());
+        barAnim.addUpdateListener(anim -> {
+            int w = (int) anim.getAnimatedValue();
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) progressFill.getLayoutParams();
+            lp.width = w;
+            progressFill.setLayoutParams(lp);
+        });
+        barAnim.start();
+        splashAnimators.add(barAnim);
+
+        uiHandler.postDelayed(() -> splashStatus.setText("Connecting Modules..."), 750);
+        uiHandler.postDelayed(() -> {
+            splashStatus.setText("Ready!");
+            splashStatus.setTextColor(C_GREEN);
+        }, 1550);
+
+        uiHandler.postDelayed(this::dismissSplash, 2050);
+    }
+
+    private void dismissSplash() {
+        if (splashOverlay.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        AnimatorSet out = new AnimatorSet();
+        out.playTogether(
+                ObjectAnimator.ofFloat(splashOverlay, "alpha", 1f, 0f),
+                ObjectAnimator.ofFloat(splashOverlay, "scaleX", 1f, 1.06f),
+                ObjectAnimator.ofFloat(splashOverlay, "scaleY", 1f, 1.06f),
+                ObjectAnimator.ofFloat(mainContent, "alpha", 0f, 1f)
+        );
+        out.setDuration(400);
+        out.setInterpolator(new AccelerateDecelerateInterpolator());
+        out.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                stopSplashAnimators();
+                splashOverlay.setVisibility(View.GONE);
+            }
+        });
+        out.start();
+    }
+
+    private void stopSplashAnimators() {
+        for (Animator anim : splashAnimators) {
+            anim.cancel();
+        }
+        splashAnimators.clear();
+    }
+
+    private void animateButtonTap(View v) {
+        v.animate().cancel();
+        v.setScaleX(0.95f);
+        v.setScaleY(0.95f);
+        v.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(140)
+                .setInterpolator(new OvershootInterpolator(2f))
+                .start();
     }
 
     private CharSequence buildRainbowSubtitle() {
@@ -447,11 +773,11 @@ public class MainActivity extends Activity {
         }
 
         appendColored("\n==========================\n", C_CYAN, true);
-        appendColored("   *  ", C_GOLD, true);
+        appendColored("   ★  ", C_GOLD, true);
         appendColored("DEV ", C_BLUE, true);
         appendColored("BY ", C_PINK, true);
         appendColored("HULK", C_GREEN, true);
-        appendColored("  *\n", C_GOLD, true);
+        appendColored("  ★\n", C_GOLD, true);
         appendColored("==========================\n", C_CYAN, true);
         setRunningUi(false);
     }
