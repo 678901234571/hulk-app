@@ -46,10 +46,10 @@ public class MainActivity extends Activity implements SenderService.StatusListen
     private static final int REQ_NOTIF_PERM = 101;
 
     private static final int BG_DARK = 0xFF0B0F14;
-    private static final int BG_CARD = 0xFF111822;
-    private static final int BG_INPUT = 0xFF161E29;
-    private static final int BG_LOG = 0xFF0F151D;
-    private static final int BORDER_SUBTLE = 0xFF283548;
+    private static final int BG_CARD = 0xDD111822;
+    private static final int BG_INPUT = 0xCC131B26;
+    private static final int BG_LOG = 0xD40D131C;
+    private static final int BORDER_SUBTLE = 0xAA4C3B6E;
 
     private static final int C_GREEN = SenderService.C_GREEN;
     private static final int C_LIME = SenderService.C_LIME;
@@ -74,9 +74,11 @@ public class MainActivity extends Activity implements SenderService.StatusListen
     private TextView logView;
     private ScrollView logScroll;
 
+    private ImageView bgImageView;
     private LinearLayout mainContent;
     private LinearLayout splashOverlay;
     private final List<Animator> splashAnimators = new ArrayList<>();
+    private final List<Animator> bgAnimators = new ArrayList<>();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -85,6 +87,22 @@ public class MainActivity extends Activity implements SenderService.StatusListen
 
         FrameLayout frameRoot = new FrameLayout(this);
         frameRoot.setBackgroundColor(BG_DARK);
+
+        bgImageView = new ImageView(this);
+        bgImageView.setImageResource(R.drawable.bg_hulk);
+        bgImageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bgImageView.setScaleX(1.06f);
+        bgImageView.setScaleY(1.06f);
+        bgImageView.setAlpha(0.85f);
+        frameRoot.addView(bgImageView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        View bgScrim = new View(this);
+        bgScrim.setBackgroundColor(0x660B0F14);
+        frameRoot.addView(bgScrim, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
 
         mainContent = buildMainContent();
         frameRoot.addView(mainContent, new FrameLayout.LayoutParams(
@@ -122,11 +140,13 @@ public class MainActivity extends Activity implements SenderService.StatusListen
         SenderService.setListener(this);
         syncLogFromService();
         setRunningUi(SenderService.isRunning());
+        startBgAnimation();
     }
 
     @Override
     protected void onPause() {
         SenderService.setListener(null);
+        stopBgAnimation();
         super.onPause();
     }
 
@@ -135,6 +155,7 @@ public class MainActivity extends Activity implements SenderService.StatusListen
         super.onDestroy();
         uiHandler.removeCallbacksAndMessages(null);
         stopSplashAnimators();
+        stopBgAnimation();
         SenderService.setListener(null);
     }
 
@@ -164,7 +185,7 @@ public class MainActivity extends Activity implements SenderService.StatusListen
     private LinearLayout buildMainContent() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG_DARK);
+        root.setBackgroundColor(0x00000000);
         root.setPadding(dp(14), dp(14), dp(14), dp(12));
 
         // --- Header with Logo + HULK Title ---
@@ -309,7 +330,7 @@ public class MainActivity extends Activity implements SenderService.StatusListen
         LinearLayout overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
         overlay.setGravity(Gravity.CENTER);
-        overlay.setBackgroundColor(BG_DARK);
+        overlay.setBackgroundColor(0xCC0B0F14);
         overlay.setPadding(dp(28), dp(28), dp(28), dp(28));
         overlay.setClickable(true);
         overlay.setFocusable(true);
@@ -537,6 +558,51 @@ public class MainActivity extends Activity implements SenderService.StatusListen
             anim.cancel();
         }
         splashAnimators.clear();
+    }
+
+    private void startBgAnimation() {
+        if (bgImageView == null || !bgAnimators.isEmpty()) {
+            return;
+        }
+        ObjectAnimator sx = ObjectAnimator.ofFloat(bgImageView, "scaleX", 1.05f, 1.13f);
+        sx.setDuration(4200);
+        sx.setRepeatCount(ValueAnimator.INFINITE);
+        sx.setRepeatMode(ValueAnimator.REVERSE);
+        sx.setInterpolator(new AccelerateDecelerateInterpolator());
+
+        ObjectAnimator sy = ObjectAnimator.ofFloat(bgImageView, "scaleY", 1.05f, 1.13f);
+        sy.setDuration(4200);
+        sy.setRepeatCount(ValueAnimator.INFINITE);
+        sy.setRepeatMode(ValueAnimator.REVERSE);
+        sy.setInterpolator(new AccelerateDecelerateInterpolator());
+
+        ObjectAnimator ty = ObjectAnimator.ofFloat(bgImageView, "translationY", -dp(8), dp(8));
+        ty.setDuration(5500);
+        ty.setRepeatCount(ValueAnimator.INFINITE);
+        ty.setRepeatMode(ValueAnimator.REVERSE);
+        ty.setInterpolator(new AccelerateDecelerateInterpolator());
+
+        ObjectAnimator al = ObjectAnimator.ofFloat(bgImageView, "alpha", 0.72f, 0.95f);
+        al.setDuration(2600);
+        al.setRepeatCount(ValueAnimator.INFINITE);
+        al.setRepeatMode(ValueAnimator.REVERSE);
+        al.setInterpolator(new AccelerateDecelerateInterpolator());
+
+        sx.start();
+        sy.start();
+        ty.start();
+        al.start();
+        bgAnimators.add(sx);
+        bgAnimators.add(sy);
+        bgAnimators.add(ty);
+        bgAnimators.add(al);
+    }
+
+    private void stopBgAnimation() {
+        for (Animator anim : bgAnimators) {
+            anim.cancel();
+        }
+        bgAnimators.clear();
     }
 
     private void animateButtonTap(View v) {
