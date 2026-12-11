@@ -10,13 +10,19 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.ImageDecoder;
+import android.graphics.Movie;
 import android.graphics.Outline;
 import android.graphics.Typeface;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -75,10 +81,10 @@ public class MainActivity extends Activity implements SenderService.StatusListen
     private ScrollView logScroll;
 
     private ImageView bgImageView;
+    private AnimatedImageDrawable bgGifDrawable;
     private LinearLayout mainContent;
     private LinearLayout splashOverlay;
     private final List<Animator> splashAnimators = new ArrayList<>();
-    private final List<Animator> bgAnimators = new ArrayList<>();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -88,18 +94,13 @@ public class MainActivity extends Activity implements SenderService.StatusListen
         FrameLayout frameRoot = new FrameLayout(this);
         frameRoot.setBackgroundColor(BG_DARK);
 
-        bgImageView = new ImageView(this);
-        bgImageView.setImageResource(R.drawable.bg_hulk);
-        bgImageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        bgImageView.setScaleX(1.06f);
-        bgImageView.setScaleY(1.06f);
-        bgImageView.setAlpha(0.85f);
-        frameRoot.addView(bgImageView, new FrameLayout.LayoutParams(
+        View bgLayer = createAnimatedGifBackground();
+        frameRoot.addView(bgLayer, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         View bgScrim = new View(this);
-        bgScrim.setBackgroundColor(0x660B0F14);
+        bgScrim.setBackgroundColor(0x550B0F14);
         frameRoot.addView(bgScrim, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -561,48 +562,75 @@ public class MainActivity extends Activity implements SenderService.StatusListen
     }
 
     private void startBgAnimation() {
-        if (bgImageView == null || !bgAnimators.isEmpty()) {
-            return;
+        if (Build.VERSION.SDK_INT >= 28 && bgGifDrawable != null) {
+            bgGifDrawable.start();
         }
-        ObjectAnimator sx = ObjectAnimator.ofFloat(bgImageView, "scaleX", 1.05f, 1.13f);
-        sx.setDuration(4200);
-        sx.setRepeatCount(ValueAnimator.INFINITE);
-        sx.setRepeatMode(ValueAnimator.REVERSE);
-        sx.setInterpolator(new AccelerateDecelerateInterpolator());
-
-        ObjectAnimator sy = ObjectAnimator.ofFloat(bgImageView, "scaleY", 1.05f, 1.13f);
-        sy.setDuration(4200);
-        sy.setRepeatCount(ValueAnimator.INFINITE);
-        sy.setRepeatMode(ValueAnimator.REVERSE);
-        sy.setInterpolator(new AccelerateDecelerateInterpolator());
-
-        ObjectAnimator ty = ObjectAnimator.ofFloat(bgImageView, "translationY", -dp(8), dp(8));
-        ty.setDuration(5500);
-        ty.setRepeatCount(ValueAnimator.INFINITE);
-        ty.setRepeatMode(ValueAnimator.REVERSE);
-        ty.setInterpolator(new AccelerateDecelerateInterpolator());
-
-        ObjectAnimator al = ObjectAnimator.ofFloat(bgImageView, "alpha", 0.72f, 0.95f);
-        al.setDuration(2600);
-        al.setRepeatCount(ValueAnimator.INFINITE);
-        al.setRepeatMode(ValueAnimator.REVERSE);
-        al.setInterpolator(new AccelerateDecelerateInterpolator());
-
-        sx.start();
-        sy.start();
-        ty.start();
-        al.start();
-        bgAnimators.add(sx);
-        bgAnimators.add(sy);
-        bgAnimators.add(ty);
-        bgAnimators.add(al);
     }
 
     private void stopBgAnimation() {
-        for (Animator anim : bgAnimators) {
-            anim.cancel();
+        if (Build.VERSION.SDK_INT >= 28 && bgGifDrawable != null) {
+            bgGifDrawable.stop();
         }
-        bgAnimators.clear();
+    }
+
+    private View createAnimatedGifBackground() {
+        if (Build.VERSION.SDK_INT >= 28) {
+            bgImageView = new ImageView(this);
+            bgImageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            try {
+                ImageDecoder.Source src = ImageDecoder.createSource(getResources(), R.raw.bg_hulk);
+                Drawable decoded = ImageDecoder.decodeDrawable(src);
+                bgImageView.setImageDrawable(decoded);
+                if (decoded instanceof AnimatedImageDrawable) {
+                    bgGifDrawable = (AnimatedImageDrawable) decoded;
+                    bgGifDrawable.setRepeatCount(AnimatedImageDrawable.REPEAT_INFINITE);
+                    bgGifDrawable.start();
+                }
+            } catch (Throwable ignored) {
+            }
+            return bgImageView;
+        }
+        return new GifMovieView(this, R.raw.bg_hulk);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static class GifMovieView extends View {
+        private final Movie movie;
+        private long startTimeMs = 0L;
+
+        GifMovieView(Activity ctx, int rawResId) {
+            super(ctx);
+            Movie m = null;
+            try {
+                m = Movie.decodeStream(ctx.getResources().openRawResource(rawResId));
+            } catch (Throwable ignored) {
+            }
+            this.movie = m;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (movie == null || movie.width() <= 0 || movie.height() <= 0) {
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (startTimeMs == 0L) {
+                startTimeMs = now;
+            }
+            int duration = Math.max(movie.duration(), 1000);
+            int relTime = (int) ((now - startTimeMs) % duration);
+            movie.setTime(relTime);
+
+            float scale = Math.max((float) getWidth() / movie.width(), (float) getHeight() / movie.height());
+            float dx = (getWidth() - movie.width() * scale) / 2f;
+            float dy = (getHeight() - movie.height() * scale) / 2f;
+            canvas.save();
+            canvas.translate(dx, dy);
+            canvas.scale(scale, scale);
+            movie.draw(canvas, 0f, 0f);
+            canvas.restore();
+            postInvalidateOnAnimation();
+        }
     }
 
     private void animateButtonTap(View v) {
