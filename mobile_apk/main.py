@@ -3,9 +3,14 @@ import os
 import random
 import ssl
 import threading
+import traceback
 import urllib.error
 import urllib.request
-import certifi
+
+try:
+    import certifi
+except ImportError:
+    certifi = None
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -82,6 +87,24 @@ def escape_markup(text):
 
 class HulkSenderApp(App):
     def build(self):
+        try:
+            return self._build_ui()
+        except Exception:
+            err_text = escape_markup(traceback.format_exc())
+            scroll = ScrollView()
+            lbl = Label(
+                text=f"[color=#ef4444][Startup Error][/color]\n{err_text}",
+                markup=True,
+                size_hint_y=None,
+                halign="left",
+                valign="top",
+            )
+            lbl.bind(width=lambda inst, val: setattr(inst, "text_size", (val, None)))
+            lbl.bind(texture_size=lambda inst, val: setattr(inst, "height", val[1]))
+            scroll.add_widget(lbl)
+            return scroll
+
+    def _build_ui(self):
         self.title = "HULK Multi-Account Sender"
         Window.clearcolor = (0.043, 0.059, 0.078, 1)
 
@@ -446,7 +469,10 @@ class HulkSenderApp(App):
             return err.code, body
 
     def _run_single_token(self, token, index, target_channels, message_text, c_min, c_max, msg_count):
-        ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+        if certifi is not None:
+            ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+        else:
+            ssl_ctx = ssl.create_default_context()
 
         try:
             status, user_data = self._http_json("GET", f"{DISCORD_API_BASE}/users/@me", token, ssl_ctx)
