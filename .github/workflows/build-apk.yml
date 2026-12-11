@@ -32,8 +32,9 @@ jobs:
           path: |
             mobile_apk/.buildozer
             ~/.buildozer
-          key: ${{ runner.os }}-buildozer-v6-${{ hashFiles('mobile_apk/buildozer.spec') }}
+          key: ${{ runner.os }}-buildozer-v7-${{ hashFiles('mobile_apk/buildozer.spec') }}
           restore-keys: |
+            ${{ runner.os }}-buildozer-v7-
             ${{ runner.os }}-buildozer-v6-
 
       - name: Install Buildozer and Cython
@@ -72,6 +73,19 @@ jobs:
             "exec \"$REAL_SDKMANAGER\" \"\$@\"" \
             > "$SDK_DIR/tools/bin/sdkmanager"
           chmod +x "$SDK_DIR/tools/bin/sdkmanager"
+
+      - name: Patch p4a targetSdkVersion to 33 for Android 14+ SDL2 compatibility
+        run: |
+          P4A_DIR="mobile_apk/.buildozer/android/platform/python-for-android"
+          if [ ! -d "$P4A_DIR/.git" ]; then
+            mkdir -p "mobile_apk/.buildozer/android/platform"
+            git clone -b release-2024.01.21 --single-branch https://github.com/kivy/python-for-android.git "$P4A_DIR"
+          fi
+          sed -i 's/targetSdkVersion {{ android_api }}/targetSdkVersion 33/g' \
+            "$P4A_DIR/pythonforandroid/bootstraps/common/build/templates/build.tmpl.gradle"
+          sed -i 's/android:targetSdkVersion="{{ android_api }}"/android:targetSdkVersion="33"/g' \
+            "$P4A_DIR/pythonforandroid/bootstraps/sdl2/build/templates/AndroidManifest.tmpl.xml"
+          rm -rf mobile_apk/.buildozer/android/platform/build-arm64-v8a/dists
 
       - name: Build Debug APK
         working-directory: mobile_apk

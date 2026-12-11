@@ -22,7 +22,6 @@ from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
-Window.softinput_mode = "below_target"
 if os.name == "nt":
     Window.size = (430, 820)
 
@@ -106,6 +105,7 @@ class HulkSenderApp(App):
 
     def _build_ui(self):
         self.title = "HULK Multi-Account Sender"
+        Window.softinput_mode = "below_target"
         Window.clearcolor = (0.043, 0.059, 0.078, 1)
 
         self.stop_event = threading.Event()
