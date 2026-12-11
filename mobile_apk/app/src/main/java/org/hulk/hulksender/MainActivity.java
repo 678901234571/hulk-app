@@ -7,10 +7,13 @@ import android.animation.ArgbEvaluator;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,7 +21,6 @@ import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.StyleSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -33,26 +35,15 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Random;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements SenderService.StatusListener {
 
-    private static final String DISCORD_API_BASE = "https://discord.com/api/v10";
     private static final String PREFS_NAME = "hulk_sender_prefs";
+    private static final int REQ_NOTIF_PERM = 101;
 
     private static final int BG_DARK = 0xFF0B0F14;
     private static final int BG_CARD = 0xFF111822;
@@ -60,17 +51,17 @@ public class MainActivity extends Activity {
     private static final int BG_LOG = 0xFF0F151D;
     private static final int BORDER_SUBTLE = 0xFF283548;
 
-    private static final int C_GREEN = 0xFF4ADE80;
-    private static final int C_LIME = 0xFFA3E635;
-    private static final int C_CYAN = 0xFF22D3EE;
-    private static final int C_BLUE = 0xFF38BDF8;
-    private static final int C_GOLD = 0xFFFACC15;
-    private static final int C_PINK = 0xFFF472B6;
+    private static final int C_GREEN = SenderService.C_GREEN;
+    private static final int C_LIME = SenderService.C_LIME;
+    private static final int C_CYAN = SenderService.C_CYAN;
+    private static final int C_BLUE = SenderService.C_BLUE;
+    private static final int C_GOLD = SenderService.C_GOLD;
+    private static final int C_PINK = SenderService.C_PINK;
     private static final int C_PURPLE = 0xFFC084FC;
-    private static final int C_ORANGE = 0xFFFB923C;
-    private static final int C_RED = 0xFFEF4444;
-    private static final int C_MUTED = 0xFF94A3B8;
-    private static final int C_WHITE = 0xFFF8FAFC;
+    private static final int C_ORANGE = SenderService.C_ORANGE;
+    private static final int C_RED = SenderService.C_RED;
+    private static final int C_MUTED = SenderService.C_MUTED;
+    private static final int C_WHITE = SenderService.C_WHITE;
 
     private EditText tokensInput;
     private EditText channelsInput;
@@ -88,11 +79,6 @@ public class MainActivity extends Activity {
     private final List<Animator> splashAnimators = new ArrayList<>();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
-    private final SpannableStringBuilder logBuffer = new SpannableStringBuilder();
-    private final AtomicBoolean stopRequested = new AtomicBoolean(false);
-    private final Object stopLock = new Object();
-    private Thread masterThread;
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -101,7 +87,6 @@ public class MainActivity extends Activity {
         frameRoot.setBackgroundColor(BG_DARK);
 
         mainContent = buildMainContent();
-        mainContent.setAlpha(0f);
         frameRoot.addView(mainContent, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -113,8 +98,36 @@ public class MainActivity extends Activity {
 
         setContentView(frameRoot);
         loadSavedState();
-        appendColored("Ready. Fill in the fields above and tap START.\n", C_MUTED, false);
-        startSplashAnimation();
+
+        if (SenderService.getLogSnapshot().length() == 0) {
+            SenderService.appendLog(
+                    "Ready. Background service enabled — safe to switch apps or lock screen.\n",
+                    C_MUTED, false);
+        }
+
+        if (SenderService.isRunning()) {
+            splashOverlay.setVisibility(View.GONE);
+            mainContent.setAlpha(1f);
+        } else {
+            mainContent.setAlpha(0f);
+            startSplashAnimation();
+        }
+
+        requestNotificationPermissionIfNeeded();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        SenderService.setListener(this);
+        syncLogFromService();
+        setRunningUi(SenderService.isRunning());
+    }
+
+    @Override
+    protected void onPause() {
+        SenderService.setListener(null);
+        super.onPause();
     }
 
     @Override
@@ -122,6 +135,30 @@ public class MainActivity extends Activity {
         super.onDestroy();
         uiHandler.removeCallbacksAndMessages(null);
         stopSplashAnimators();
+        SenderService.setListener(null);
+    }
+
+    @Override
+    public void onLogUpdated() {
+        runOnUiThread(this::syncLogFromService);
+    }
+
+    @Override
+    public void onRunningChanged(boolean running) {
+        runOnUiThread(() -> setRunningUi(running));
+    }
+
+    private void syncLogFromService() {
+        logView.setText(SenderService.getLogSnapshot());
+        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF_PERM);
+            }
+        }
     }
 
     private LinearLayout buildMainContent() {
@@ -136,7 +173,7 @@ public class MainActivity extends Activity {
         headerRow.setGravity(Gravity.CENTER);
         headerRow.setPadding(0, 0, 0, dp(4));
 
-        ImageView miniLogo = createRoundedLogoView(dp(38), dp(10));
+        ImageView miniLogo = createRoundedLogoView(dp(10));
         LinearLayout.LayoutParams miniLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         miniLp.rightMargin = dp(10);
         headerRow.addView(miniLogo, miniLp);
@@ -242,7 +279,7 @@ public class MainActivity extends Activity {
         Button clearBtn = makeButton("CLEAR", 0xFF334155, C_WHITE, 0.7f);
         clearBtn.setOnClickListener(v -> {
             animateButtonTap(v);
-            clearLogs();
+            SenderService.clearLogs();
         });
 
         addWithMargin(btnRow, startBtn, dp(4));
@@ -277,7 +314,6 @@ public class MainActivity extends Activity {
         overlay.setClickable(true);
         overlay.setFocusable(true);
 
-        // Glowing logo container
         FrameLayout logoFrame = new FrameLayout(this);
         logoFrame.setTag("logoFrame");
         logoFrame.setBackground(makeRoundedBg(BG_CARD, C_GREEN, dp(28)));
@@ -286,12 +322,11 @@ public class MainActivity extends Activity {
         logoFrameLp.bottomMargin = dp(20);
         overlay.addView(logoFrame, logoFrameLp);
 
-        ImageView splashLogo = createRoundedLogoView(dp(126), dp(22));
+        ImageView splashLogo = createRoundedLogoView(dp(22));
         logoFrame.addView(splashLogo, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Big green HULK title
         TextView splashTitle = new TextView(this);
         splashTitle.setTag("splashTitle");
         splashTitle.setText("H U L K");
@@ -304,7 +339,6 @@ public class MainActivity extends Activity {
         titleLp.bottomMargin = dp(10);
         overlay.addView(splashTitle, titleLp);
 
-        // DEV BY HULK animated pill badge
         TextView devBadge = new TextView(this);
         devBadge.setTag("devBadge");
         devBadge.setText(buildDevByHulkText());
@@ -318,7 +352,6 @@ public class MainActivity extends Activity {
         badgeLp.bottomMargin = dp(28);
         overlay.addView(devBadge, badgeLp);
 
-        // Animated progress bar track
         int trackWidth = dp(230);
         FrameLayout track = new FrameLayout(this);
         track.setTag("progressTrack");
@@ -347,7 +380,7 @@ public class MainActivity extends Activity {
         return overlay;
     }
 
-    private ImageView createRoundedLogoView(int sizePx, int radiusPx) {
+    private ImageView createRoundedLogoView(int radiusPx) {
         ImageView iv = new ImageView(this);
         iv.setImageResource(R.drawable.hulk_logo);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -400,7 +433,6 @@ public class MainActivity extends Activity {
         logoEnter.start();
         splashAnimators.add(logoEnter);
 
-        // Subtle continuous pulse on the logo
         ObjectAnimator pulseX = ObjectAnimator.ofFloat(logoFrame, "scaleX", 1f, 1.06f);
         pulseX.setDuration(700);
         pulseX.setStartDelay(650);
@@ -416,7 +448,6 @@ public class MainActivity extends Activity {
         splashAnimators.add(pulseX);
         splashAnimators.add(pulseY);
 
-        // Title entrance
         AnimatorSet titleEnter = new AnimatorSet();
         titleEnter.playTogether(
                 ObjectAnimator.ofFloat(splashTitle, "alpha", 0f, 1f),
@@ -428,7 +459,6 @@ public class MainActivity extends Activity {
         titleEnter.start();
         splashAnimators.add(titleEnter);
 
-        // DEV BY HULK badge entrance + border color shimmer
         AnimatorSet badgeEnter = new AnimatorSet();
         badgeEnter.playTogether(
                 ObjectAnimator.ofFloat(devBadge, "alpha", 0f, 1f),
@@ -456,7 +486,6 @@ public class MainActivity extends Activity {
         borderCycle.start();
         splashAnimators.add(borderCycle);
 
-        // Progress bar fill animation
         int fullTrackPx = dp(230);
         ValueAnimator barAnim = ValueAnimator.ofInt(dp(12), fullTrackPx);
         barAnim.setStartDelay(250);
@@ -624,61 +653,36 @@ public class MainActivity extends Activity {
                 .apply();
     }
 
-    private void clearLogs() {
-        logBuffer.clear();
-        logView.setText("");
-    }
-
-    private void appendColored(String text, int color, boolean bold) {
-        runOnUiThread(() -> {
-            int start = logBuffer.length();
-            logBuffer.append(text);
-            logBuffer.setSpan(new ForegroundColorSpan(color), start, logBuffer.length(),
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (bold) {
-                logBuffer.setSpan(new StyleSpan(Typeface.BOLD), start, logBuffer.length(),
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-            if (logBuffer.length() > 14000) {
-                logBuffer.delete(0, logBuffer.length() - 10000);
-            }
-            logView.setText(logBuffer);
-            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
-        });
-    }
-
     private void setRunningUi(boolean running) {
-        runOnUiThread(() -> {
-            startBtn.setEnabled(!running);
-            startBtn.setAlpha(running ? 0.5f : 1.0f);
-            stopBtn.setEnabled(running);
-            stopBtn.setAlpha(running ? 1.0f : 0.5f);
-        });
+        startBtn.setEnabled(!running);
+        startBtn.setAlpha(running ? 0.5f : 1.0f);
+        stopBtn.setEnabled(running);
+        stopBtn.setAlpha(running ? 1.0f : 0.5f);
     }
 
     private void onStartClicked() {
-        if (masterThread != null && masterThread.isAlive()) {
+        if (SenderService.isRunning()) {
             return;
         }
 
-        List<String> tokens = parseTokens(tokensInput.getText().toString());
+        ArrayList<String> tokens = parseTokens(tokensInput.getText().toString());
         if (tokens.isEmpty()) {
-            appendColored("[Error] ", C_RED, true);
-            appendColored("Enter at least one Discord token.\n", C_WHITE, false);
+            SenderService.appendLog("[Error] ", C_RED, true);
+            SenderService.appendLog("Enter at least one Discord token.\n", C_WHITE, false);
             return;
         }
 
-        List<String> channelIds = parseChannelIds(channelsInput.getText().toString());
+        ArrayList<String> channelIds = parseChannelIds(channelsInput.getText().toString());
         if (channelIds == null || channelIds.isEmpty()) {
-            appendColored("[Error] ", C_RED, true);
-            appendColored("Enter valid numeric channel ID(s).\n", C_WHITE, false);
+            SenderService.appendLog("[Error] ", C_RED, true);
+            SenderService.appendLog("Enter valid numeric channel ID(s).\n", C_WHITE, false);
             return;
         }
 
         String msgText = messageInput.getText().toString().trim();
         if (msgText.isEmpty()) {
-            appendColored("[Error] ", C_RED, true);
-            appendColored("Message text cannot be empty.\n", C_WHITE, false);
+            SenderService.appendLog("[Error] ", C_RED, true);
+            SenderService.appendLog("Message text cannot be empty.\n", C_WHITE, false);
             return;
         }
 
@@ -688,264 +692,42 @@ public class MainActivity extends Activity {
             cooldownRange = parseCooldown(cooldownInput.getText().toString());
             count = parseCount(countInput.getText().toString());
         } catch (IllegalArgumentException e) {
-            appendColored("[Error] ", C_RED, true);
-            appendColored(e.getMessage() + "\n", C_WHITE, false);
+            SenderService.appendLog("[Error] ", C_RED, true);
+            SenderService.appendLog(e.getMessage() + "\n", C_WHITE, false);
             return;
         }
 
         saveState();
-        stopRequested.set(false);
         setRunningUi(true);
 
         String countLabel = (count == 0) ? "unlimited" : String.valueOf(count);
-        appendColored("[Config] ", C_GREEN, true);
-        appendColored("Tokens: " + tokens.size() + " | ", C_CYAN, false);
-        appendColored("Channels: " + channelIds.size() + " | ", C_BLUE, false);
-        appendColored("Cooldown: " + cooldownRange[0] + "-" + cooldownRange[1] + "s | ", C_PINK, false);
-        appendColored("Count: " + countLabel + "\n", C_GOLD, false);
+        SenderService.appendLog("[Config] ", C_GREEN, true);
+        SenderService.appendLog("Tokens: " + tokens.size() + " | ", C_CYAN, false);
+        SenderService.appendLog("Channels: " + channelIds.size() + " | ", C_BLUE, false);
+        SenderService.appendLog("Cooldown: " + cooldownRange[0] + "-" + cooldownRange[1] + "s | ", C_PINK, false);
+        SenderService.appendLog("Count: " + countLabel + "\n", C_GOLD, false);
 
-        masterThread = new Thread(() -> runAllTokens(
-                tokens, channelIds, msgText, cooldownRange[0], cooldownRange[1], count));
-        masterThread.start();
+        Intent svc = new Intent(this, SenderService.class);
+        svc.setAction(SenderService.ACTION_START);
+        svc.putStringArrayListExtra(SenderService.EXTRA_TOKENS, tokens);
+        svc.putStringArrayListExtra(SenderService.EXTRA_CHANNELS, channelIds);
+        svc.putExtra(SenderService.EXTRA_MESSAGE, msgText);
+        svc.putExtra(SenderService.EXTRA_COOLDOWN_MIN, cooldownRange[0]);
+        svc.putExtra(SenderService.EXTRA_COOLDOWN_MAX, cooldownRange[1]);
+        svc.putExtra(SenderService.EXTRA_COUNT, count);
+
+        if (Build.VERSION.SDK_INT >= 26) {
+            startForegroundService(svc);
+        } else {
+            startService(svc);
+        }
     }
 
     private void onStopClicked() {
-        stopRequested.set(true);
-        synchronized (stopLock) {
-            stopLock.notifyAll();
-        }
-        appendColored("[Stop] ", C_ORANGE, true);
-        appendColored("Stopping workers...\n", C_WHITE, false);
+        SenderService.requestStop(this);
     }
 
-    private boolean waitWithStop(long millis) {
-        if (millis <= 0) {
-            return stopRequested.get();
-        }
-        long deadline = System.currentTimeMillis() + millis;
-        synchronized (stopLock) {
-            while (!stopRequested.get()) {
-                long remaining = deadline - System.currentTimeMillis();
-                if (remaining <= 0) {
-                    break;
-                }
-                try {
-                    stopLock.wait(remaining);
-                } catch (InterruptedException ignored) {
-                    break;
-                }
-            }
-        }
-        return stopRequested.get();
-    }
-
-    private void runAllTokens(List<String> tokens, List<String> channelIds, String msgText,
-                              double cMin, double cMax, int msgCount) {
-        Random rng = new Random();
-        List<Thread> workers = new ArrayList<>();
-        try {
-            for (int i = 0; i < tokens.size(); i++) {
-                if (stopRequested.get()) {
-                    break;
-                }
-                if (i > 0) {
-                    long staggerMs = 2000L + (long) (rng.nextDouble() * 3000L);
-                    if (waitWithStop(staggerMs)) {
-                        break;
-                    }
-                }
-                final int idx = i;
-                final String tok = tokens.get(i);
-                Thread t = new Thread(() -> runSingleToken(
-                        tok, idx, channelIds, msgText, cMin, cMax, msgCount));
-                workers.add(t);
-                t.start();
-            }
-
-            for (Thread t : workers) {
-                try {
-                    t.join();
-                } catch (InterruptedException ignored) {
-                }
-            }
-        } catch (Throwable t) {
-            appendColored("[Crash Guard] " + t.getMessage() + "\n", C_RED, true);
-        }
-
-        appendColored("\n==========================\n", C_CYAN, true);
-        appendColored("   ★  ", C_GOLD, true);
-        appendColored("DEV ", C_BLUE, true);
-        appendColored("BY ", C_PINK, true);
-        appendColored("HULK", C_GREEN, true);
-        appendColored("  ★\n", C_GOLD, true);
-        appendColored("==========================\n", C_CYAN, true);
-        setRunningUi(false);
-    }
-
-    private void runSingleToken(String token, int index, List<String> channelIds,
-                                String msgText, double cMin, double cMax, int msgCount) {
-        Random rng = new Random();
-        HttpResult me;
-        try {
-            me = httpJson("GET", DISCORD_API_BASE + "/users/@me", token, null);
-        } catch (Exception e) {
-            appendColored("[Login Error] ", C_RED, true);
-            appendColored("Token Index " + index + " network error: " + e.getMessage() + "\n", C_WHITE, false);
-            return;
-        }
-
-        if (me.status == 401) {
-            appendColored("[Login Error] ", C_RED, true);
-            appendColored("Token Index " + index + " is invalid.\n", C_WHITE, false);
-            return;
-        }
-        if (me.status != 200) {
-            appendColored("[Login Error] ", C_RED, true);
-            appendColored("Token Index " + index + " failed (HTTP " + me.status + ").\n", C_WHITE, false);
-            return;
-        }
-
-        String username = "Bot-" + index;
-        try {
-            if (me.body != null && me.body.has("username")) {
-                username = me.body.getString("username");
-            }
-        } catch (Exception ignored) {
-        }
-
-        appendColored("[" + username + "] ", C_GREEN, true);
-        appendColored("Logged in successfully. (Index: " + index + ")\n", C_LIME, false);
-
-        int sent = 0;
-        int channelIdx = 0;
-        int consecutiveFailures = 0;
-        String limitLabel = (msgCount == 0) ? "unlimited" : String.valueOf(msgCount);
-        String preview = msgText.length() > 28 ? msgText.substring(0, 28) : msgText;
-
-        while (!stopRequested.get() && (msgCount == 0 || sent < msgCount)) {
-            String cid = channelIds.get(channelIdx % channelIds.size());
-            channelIdx++;
-
-            try {
-                JSONObject payload = new JSONObject();
-                payload.put("content", msgText);
-                HttpResult res = httpJson(
-                        "POST", DISCORD_API_BASE + "/channels/" + cid + "/messages", token, payload.toString());
-
-                if (res.status == 200 || res.status == 201) {
-                    sent++;
-                    consecutiveFailures = 0;
-                    appendColored("[" + username + "] ", C_CYAN, false);
-                    appendColored("Sent (" + sent + "/" + limitLabel + ") ", C_GREEN, false);
-                    appendColored("to ", C_MUTED, false);
-                    appendColored(cid, C_GOLD, false);
-                    appendColored(": " + preview + "\n", C_WHITE, false);
-                } else if (res.status == 429) {
-                    consecutiveFailures++;
-                    double retryAfter = 5.0;
-                    if (res.body != null && res.body.has("retry_after")) {
-                        retryAfter = res.body.optDouble("retry_after", 5.0);
-                    }
-                    appendColored("[" + username + "] ", C_GOLD, false);
-                    appendColored(String.format("Rate limited in %s. Waiting %.1fs...\n", cid, retryAfter), C_WHITE, false);
-                    if (waitWithStop((long) (retryAfter * 1000.0))) {
-                        break;
-                    }
-                    continue;
-                } else {
-                    consecutiveFailures++;
-                    appendColored("[" + username + "] ", C_RED, false);
-                    appendColored("Send error in " + cid + ": HTTP " + res.status + "\n", C_WHITE, false);
-                }
-            } catch (Exception e) {
-                consecutiveFailures++;
-                appendColored("[" + username + "] ", C_RED, false);
-                appendColored("Network error in " + cid + ": " + e.getMessage() + "\n", C_WHITE, false);
-            }
-
-            if (msgCount > 0 && sent >= msgCount) {
-                break;
-            }
-
-            if (consecutiveFailures >= channelIds.size()) {
-                appendColored("[" + username + "] ", C_GOLD, false);
-                appendColored("All target channels failed; pausing 30s...\n", C_WHITE, false);
-                consecutiveFailures = 0;
-                if (waitWithStop(30000L)) {
-                    break;
-                }
-                continue;
-            }
-
-            double delaySec = (cMin == cMax) ? cMin : cMin + rng.nextDouble() * (cMax - cMin);
-            if (delaySec > 0 && waitWithStop((long) (delaySec * 1000.0))) {
-                break;
-            }
-        }
-
-        appendColored("[" + username + "] Finished sending " + sent + " message(s).\n", C_GREEN, true);
-    }
-
-    private static class HttpResult {
-        final int status;
-        final JSONObject body;
-
-        HttpResult(int status, JSONObject body) {
-            this.status = status;
-            this.body = body;
-        }
-    }
-
-    private HttpResult httpJson(String method, String urlStr, String token, String jsonBody) throws Exception {
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL(urlStr);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod(method);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(15000);
-            conn.setRequestProperty("Authorization", token);
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36");
-
-            if (jsonBody != null) {
-                conn.setDoOutput(true);
-                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
-                conn.setFixedLengthStreamingMode(bytes.length);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(bytes);
-                }
-            }
-
-            int code = conn.getResponseCode();
-            InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
-            StringBuilder sb = new StringBuilder();
-            if (is != null) {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        sb.append(line);
-                    }
-                }
-            }
-            JSONObject obj = null;
-            String raw = sb.toString().trim();
-            if (raw.startsWith("{")) {
-                try {
-                    obj = new JSONObject(raw);
-                } catch (Exception ignored) {
-                }
-            }
-            return new HttpResult(code, obj);
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
-        }
-    }
-
-    private List<String> parseTokens(String raw) {
+    private ArrayList<String> parseTokens(String raw) {
         Set<String> set = new LinkedHashSet<>();
         String normalized = raw.replace(",", "\n");
         for (String line : normalized.split("\\r?\\n")) {
@@ -957,7 +739,7 @@ public class MainActivity extends Activity {
         return new ArrayList<>(set);
     }
 
-    private List<String> parseChannelIds(String raw) {
+    private ArrayList<String> parseChannelIds(String raw) {
         Set<String> set = new LinkedHashSet<>();
         for (String item : raw.replace(",", " ").trim().split("\\s+")) {
             if (item.isEmpty()) {
